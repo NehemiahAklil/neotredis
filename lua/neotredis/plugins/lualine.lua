@@ -1,15 +1,10 @@
 -- Defined once and reused in both `sections` (focused window) and
 -- `inactive_sections` (unfocused windows) -- lualine renders those from two
--- separate tables, and without this in `inactive_sections` too the usage
--- indicator only showed up in whichever split happened to have focus (e.g.
--- it disappeared from a file's statusline the moment focus moved to the
--- Claude Code terminal split).
+-- separate tables. Putting the profile and usage in both keeps them visible
+-- when focus moves between an editor and an AI terminal.
 local claude_usage_component = {
 	function()
 		return require("neotredis.claude_usage").statusline()
-	end,
-	cond = function()
-		return require("neotredis.claude_usage").statusline() ~= ""
 	end,
 	color = function()
 		return require("neotredis.claude_usage").color()

@@ -25,31 +25,21 @@ return {
 		},
 	},
 	config = function()
-		local opencode_cmd = "opencode --port"
-
-		---@type snacks.terminal.Opts
-		local snacks_terminal_opts = {
-			win = {
-				position = "right",
-				width = math.floor(vim.o.columns * 0.35),
-				enter = false,
-				-- on_win = function(win)
-				-- 	require("opencode.terminal").setup(win.win)
-				-- end,
-			},
-		}
+		local function terminal(action)
+			return require("neotredis.ai").terminal("opencode", action)
+		end
 
 		---@type opencode.Opts
 		vim.g.opencode_opts = {
 			server = {
 				start = function()
-					require("snacks.terminal").open(opencode_cmd, snacks_terminal_opts)
+					terminal("start")
 				end,
 				stop = function()
-					require("snacks.terminal").get(opencode_cmd, snacks_terminal_opts):close()
+					terminal("stop")
 				end,
 				toggle = function()
-					require("snacks.terminal").toggle(opencode_cmd, snacks_terminal_opts)
+					terminal("toggle")
 				end,
 			},
 			lsp = {
@@ -75,7 +65,7 @@ return {
 
 		-- Toggle opencode terminal
 		vim.keymap.set({ "n", "t" }, "<C-.>", function()
-			require("snacks.terminal").toggle(opencode_cmd, snacks_terminal_opts)
+			terminal("toggle")
 		end, { desc = "Toggle opencode terminal" })
 
 		-- Operator mapping for Vim-style workflows
@@ -119,7 +109,7 @@ return {
 		end, { desc = "Select opencode action" })
 
 		vim.keymap.set("n", "<leader>ot", function()
-			require("snacks.terminal").toggle(opencode_cmd, snacks_terminal_opts)
+			terminal("toggle")
 		end, { desc = "Toggle opencode terminal" })
 
 		vim.keymap.set("n", "<leader>ou", function()

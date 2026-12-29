@@ -36,7 +36,10 @@
 | `lua/neotredis/remap.lua` | Non-plugin global keymaps. |
 | `lua/neotredis/neovide.lua` | Neovide GUI-specific settings. |
 | `lua/neotredis/utils.lua` | Shared helper functions. |
-| `lua/neotredis/claude_usage.lua` | Polls Anthropic's OAuth usage endpoint (real 5h/weekly account rate limits, not a token estimate) on a background timer; feeds `lualine.lua`'s `lualine_x` component and the `:ClaudeUsage` command (`<leader>cu`, set in `remap.lua`). |
+| `lua/neotredis/ai.lua` | Routes the AI session picker and explicit Codex context keys. |
+| `lua/neotredis/claude_account.lua` | Configures Claude profiles, switches the terminal and IDE connection, and saves the selected profile. |
+| `lua/neotredis/claude_usage.lua` | Caches the active Claude profile's 5-hour and weekly usage for lualine and `:ClaudeUsage` (`<leader>cu`). |
+| `tests/ai_spec.lua`, `tests/claude_account_spec.lua` | Headless AI routing and profile checks. Run with `nvim --headless -u NONE -i NONE -l` followed by the test path. |
 | `lua/neotredis/plugins/lsp.lua` | LSP servers, mason, diagnostics config. |
 | `lua/neotredis/plugins/lazydev.lua` | `lazydev.nvim` — Lua/nvim-API completion for `lua_ls`. |
 | `lua/neotredis/plugins/autocomplete.lua` | `blink.cmp` sources, keymap, and appearance. |
@@ -61,7 +64,7 @@
 | `lua/neotredis/plugins/zenmode.lua` | `true-zen.nvim` (`<leader>zn/zf/zm/za`). |
 | `lua/neotredis/plugins/minimap.lua` | `neominimap.nvim`. |
 | `lua/neotredis/plugins/colorschema.lua` | Colorscheme selection (ayu active). |
-| `lua/neotredis/plugins/ai/` | AI-assistant plugin specs (claudecode.nvim, opencode.nvim). |
+| `lua/neotredis/plugins/ai/` | AI terminal specs for Claude, Sidekick, OpenCode, and Antigravity. |
 | `PLAN.md` | DX-audit tracking doc, untracked in git (see `.gitignore`). |
 | `DOCUMENTATION.md` | Plugin reference: what each plugin does and its keymaps. |
 | `.github/` | Devflow automation: release drafter, issue auto-close, PR template. |
@@ -72,10 +75,9 @@
   up in diffs or PRs.
 - Leader-key namespaces in use: `<leader>f*` (telescope), `<leader>g*` (git),
   `<leader>n*` (minimap), `<leader>z*` (zen — true-zen + snacks.zen share the
-  namespace without key collisions), `<leader>o*` (opencode), `<leader>c*`
-  (claude code; `<leader>cu` is the usage tracker, set in `remap.lua` rather
-  than `plugins/ai/claude_code.lua` since it doesn't depend on
-  `claudecode.nvim`), `<leader>a` (harpoon), `<leader>u` (undotree),
+  namespace without key collisions), `<leader>o*` (OpenCode), `<leader>c*`
+  (Claude and Codex), `<leader>a*` (other AI tools), `<leader>m` (Harpoon),
+  `<leader>u` (undotree),
   `<leader>d*` (dap — `<leader>d` itself toggles debugmaster's DEBUG mode),
   `<leader>F*` (flutter-tools — capital `F`, distinct from lowercase
   `f*`/telescope).

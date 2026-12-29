@@ -413,37 +413,60 @@ from the missing SDK path lookup, not a crash) — nvim stays fully
 responsive. The actual debug-session behavior needs a machine with the
 Flutter SDK installed to confirm end-to-end.
 
-## Claude Code usage tracker
+## AI terminals
 
-Not part of the staged DX audit — a standalone addition. Shows the *actual*
-Claude Code account rate-limit usage (not an estimate) in the statusline.
+Claude and Codex can stay open in the same Neovim instance. Codex uses a right
+split at 120 columns or wider and a bottom split on narrower windows. Open
+Codex and run `/resume` in its terminal to choose a saved session.
 
-### `lua/neotredis/claude_usage.lua`
-
-A small self-contained module, not a third-party plugin. Existing usage
-trackers like `ccusage.nvim` only estimate token consumption by parsing local
-JSONL transcript logs — they can't reflect the real account limit percentage.
-This module instead reads Anthropic's own OAuth usage endpoint
-(`GET https://api.anthropic.com/api/oauth/usage`, authenticated with the
-token Claude Code already stores at `~/.claude/.credentials.json`) — the same
-source Claude Code's built-in statusline and `/usage` command read from.
-
-It polls in the background every 5 minutes via an async `curl` (`vim.system`,
-never blocking) and caches the result; the lualine component only ever reads
-that cache, never the network, so redraws stay instant. Fetches are also
-de-duplicated and rate-floored (minimum 60s between calls) because the
-endpoint is known to 429 aggressively under frequent polling (see
-anthropics/claude-code#31637 and #31021).
-
-Wired into `lua/neotredis/plugins/lualine.lua` as a `lualine_x` component
-(`🤖 5h:N% wk:N%`, colored via the built-in `DiagnosticOk/Warn/Error` groups
-by whichever window — 5-hour session or 7-day weekly — is closer to its
-limit). Hidden entirely (empty string) if not logged in or before the first
-successful fetch.
-
-**Keymaps / commands:**
-
-| Key / Command | Action |
+| Key | Action |
 |---|---|
-| `<leader>cu` | Force-refresh and show a detailed notification: both windows' percentages and reset countdowns |
-| `:ClaudeUsage` | Same as above |
+| `<leader>cc` / `<leader>cf` | Toggle or focus Claude |
+| `<leader>cs` / `<leader>cb` | Send a visual selection or add the current file to Claude |
+| `<leader>cr` / `<leader>cC` | Resume or continue a Claude session |
+| `<leader>ca` / `<leader>cd` | Accept or deny a Claude diff |
+| `<leader>cx` | Toggle Codex |
+| `<leader>cS` / `<leader>cB` | Draft a visual selection or file reference in Codex |
+| `<leader>cp` / `<leader>cu` | Switch the Claude profile or display its usage |
+
+In a file tree, `<leader>cs` adds the selected file to Claude. Approve Codex
+edits in its terminal. Sidekick reloads clean buffers after disk changes.
+Neovim reports a conflict when an edited buffer also has unsaved changes.
+
+### Other AI tools
+
+| Key | Action |
+|---|---|
+| `<leader>ao` / `<leader>ap` | Toggle OpenCode or Copilot |
+| `<leader>am` / `<leader>ag` | Toggle Command Code or Antigravity |
+| `<leader>aa` | Toggle a session or choose a tool to open |
+| `<leader>as` / `<leader>ab` | Send the selection, current line, or current file reference |
+| `<leader>ae` / `<leader>a/` | Send diagnostics or choose a preset prompt |
+| `<leader>ar` | Draft the resume command in the chosen terminal. Press Enter there to open its session picker. |
+| `<leader>ad` | Detach or close a running session |
+| `<leader>m` | Mark the current file with Harpoon |
+
+Shared actions use a single eligible session in the current directory directly
+or prompt when a choice is needed. Hidden terminals still qualify.
+OpenCode, Copilot, and Command Code receive drafts. Antigravity accepts file
+and line references, which its terminal submits upon sending. The
+`<leader>o*` commands and `<C-.>` still work for OpenCode. Use `<A-k>` and
+`<A-K>` to focus Copilot and Command Code.
+
+### Claude profiles and usage
+
+Run `:ClaudeAccount` to switch profiles or `:ClaudeAccount work` and
+`:ClaudeAccount personal` to name one. A running terminal requires
+confirmation, even if hidden. Neovim saves the choice after its IDE
+connection starts and reopens Claude if it was visible. A failed switch
+attempts to restore the previous IDE connection. To start a separate Neovim
+instance with a specific profile, set its `CLAUDE_CONFIG_DIR` before opening
+Neovim. An explicit startup directory takes precedence over the saved default.
+
+`lua/neotredis/claude_account.lua` defines each profile's label, command, and
+configuration directory. The statusline shows the selected label and its
+5-hour and weekly rate-limit usage when available. The tracker reads
+`.credentials.json` under that profile's directory and polls Anthropic's OAuth
+usage endpoint every five minutes. Each profile has its own cache and backs
+off on rate limits. `<leader>cu` and `:ClaudeUsage` show usage and reset
+countdowns, with at least 30 seconds between requests for that profile.

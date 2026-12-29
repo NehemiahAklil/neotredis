@@ -21,29 +21,34 @@ local M = {}
 local REFRESH_MS = 5 * 60 * 1000 -- base background poll interval
 local MAX_BACKOFF_MS = 30 * 60 * 1000 -- cap for 429 backoff
 local MIN_ATTEMPT_GAP_S = 30 -- floor between any two network attempts, manual or scheduled
-local CREDENTIALS_PATH = vim.fn.expand("~/.claude/.credentials.json")
+local account = require("neotredis.claude_account")
 local USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 
-local cache = {
-	text = "",
-	five_hour = nil, -- { utilization = <0-100>, resets_at = <iso8601> }
-	weekly = nil,
-	fetched_at = 0, -- last *successful* fetch
-	last_attempt_at = 0, -- last attempt, successful or not
-	fetching = false,
-	pending_callback = nil,
-	last_error = nil,
-}
+local caches = {}
+local timer
+local generation = 0
 
-local timer = nil
-local started = false
-local consecutive_429s = 0
+local function active_cache()
+	local profile = account.current()
+	local cache = caches[profile.dir]
+	if not cache then
+		cache = {
+			profile = profile,
+			text = "🤖 " .. profile.name,
+			last_attempt_at = 0,
+			consecutive_429s = 0,
+			callbacks = {},
+		}
+		caches[profile.dir] = cache
+	end
+	return cache
+end
 
-local function read_token()
-	if vim.fn.filereadable(CREDENTIALS_PATH) == 0 then
+local function read_token(credentials_path)
+	if vim.fn.filereadable(credentials_path) == 0 then
 		return nil
 	end
-	local ok, lines = pcall(vim.fn.readfile, CREDENTIALS_PATH)
+	local ok, lines = pcall(vim.fn.readfile, credentials_path)
 	if not ok or not lines or #lines == 0 then
 		return nil
 	end
@@ -106,90 +111,80 @@ local function severity_group(pct)
 	end
 end
 
--- Renders the lualine text. Real data always wins once we have it (even if
--- the *latest* refresh attempt failed -- stale-but-real beats no data). Only
--- falls back to an error placeholder before the first successful fetch, and
--- stays silent when there's genuinely nothing to show (not logged in).
-local function update_display()
+-- Keep the profile visible before the first successful request. Stale usage
+-- for that profile remains useful when its latest refresh fails.
+local function update_display(cache)
+	local label = "🤖 " .. cache.profile.name
 	if cache.five_hour and cache.weekly then
 		cache.text = string.format(
-			"🤖 5h:%d%% wk:%d%%",
+			"%s 5h:%d%% wk:%d%%",
+			label,
 			math.floor(cache.five_hour.utilization + 0.5),
 			math.floor(cache.weekly.utilization + 0.5)
 		)
-	elseif not cache.last_error then
-		cache.text = ""
-	elseif cache.last_error:match("^not logged in") then
-		cache.text = ""
-	elseif cache.last_error:match("429") then
-		cache.text = "🤖 429"
+	elseif cache.last_error and cache.last_error:match("429") then
+		cache.text = label .. " 429"
+	elseif cache.last_error and not cache.last_error:match("^not logged in") then
+		cache.text = label .. " …"
 	else
-		cache.text = "🤖 …"
+		cache.text = label
 	end
 end
 
-local function on_response(res)
+local function on_response(cache, res)
 	cache.fetching = false
 	if res.code ~= 0 or not res.stdout or res.stdout == "" then
 		cache.last_error = "curl failed (exit " .. tostring(res.code) .. ")"
-		update_display()
+		update_display(cache)
 		return
 	end
 	local body, status = res.stdout:match("^(.*)\n(%d+)%s*$")
 	if not status then
 		cache.last_error = "unexpected curl output"
-		update_display()
+		update_display(cache)
 		return
 	end
 	if status == "429" then
 		cache.last_error = "rate limited by Anthropic (429)"
-		update_display()
+		update_display(cache)
 		return
 	end
 	if status ~= "200" then
 		cache.last_error = "HTTP " .. status
-		update_display()
+		update_display(cache)
 		return
 	end
 	local ok, decoded = pcall(vim.json.decode, body)
 	if not ok or type(decoded) ~= "table" or not decoded.five_hour or not decoded.seven_day then
 		cache.last_error = "bad response body"
-		update_display()
+		update_display(cache)
 		return
 	end
 	cache.five_hour = decoded.five_hour
 	cache.weekly = decoded.seven_day
-	cache.fetched_at = os.time()
 	cache.last_error = nil
-	update_display()
+	update_display(cache)
 end
 
--- At most one curl call is ever outstanding, and attempts (manual or
--- scheduled) are floored to one per MIN_ATTEMPT_GAP_S -- the background
--- scheduler already paces itself well above that floor via backoff, so this
--- floor mainly protects against `:ClaudeUsage` being mashed while throttled.
-local function fetch(callback)
-	if (os.time() - cache.last_attempt_at) < MIN_ATTEMPT_GAP_S then
-		if callback then
-			callback()
-		end
-		return
-	end
+-- Coalesce and rate-limit requests independently for each profile.
+local function fetch(cache, callback)
 	if cache.fetching then
-		if callback then
-			cache.pending_callback = callback
-		end
+		table.insert(cache.callbacks, callback)
 		return
 	end
-	local token = read_token()
+	if (os.time() - cache.last_attempt_at) < MIN_ATTEMPT_GAP_S then
+		callback()
+		return
+	end
+	local credentials_path = cache.profile.dir .. "/.credentials.json"
+	local token = read_token(credentials_path)
 	if not token then
-		cache.last_error = "not logged in (no ~/.claude/.credentials.json)"
-		update_display()
-		if callback then
-			callback()
-		end
+		cache.last_error = "not logged in (no " .. credentials_path .. ")"
+		update_display(cache)
+		callback()
 		return
 	end
+	table.insert(cache.callbacks, callback)
 	cache.fetching = true
 	cache.last_attempt_at = os.time()
 	vim.system({
@@ -206,39 +201,38 @@ local function fetch(callback)
 		USAGE_URL,
 	}, { text = true }, function(res)
 		vim.schedule(function()
-			on_response(res)
-			local cb = callback
-			callback = nil
-			if cb then
-				cb()
-			end
-			if cache.pending_callback then
-				local pending = cache.pending_callback
-				cache.pending_callback = nil
-				pending()
+			on_response(cache, res)
+			local callbacks = cache.callbacks
+			cache.callbacks = {}
+			for _, done in ipairs(callbacks) do
+				done()
 			end
 		end)
 	end)
 end
 
 local function schedule_next(delay_ms)
-	if timer then
-		timer:stop()
-		timer:close()
-	end
-	timer = (vim.uv or vim.loop).new_timer()
+	timer = timer or assert(vim.uv.new_timer())
+	timer:stop()
+	local scheduled_generation = generation
 	timer:start(
 		delay_ms,
 		0,
 		vim.schedule_wrap(function()
-			fetch(function()
-				local next_delay
+			if generation ~= scheduled_generation then
+				return
+			end
+			local cache = active_cache()
+			fetch(cache, function()
+				if generation ~= scheduled_generation then
+					return
+				end
+				local next_delay = REFRESH_MS
 				if cache.last_error and cache.last_error:match("429") then
-					consecutive_429s = consecutive_429s + 1
-					next_delay = math.min(REFRESH_MS * (2 ^ consecutive_429s), MAX_BACKOFF_MS)
+					cache.consecutive_429s = cache.consecutive_429s + 1
+					next_delay = math.min(REFRESH_MS * (2 ^ cache.consecutive_429s), MAX_BACKOFF_MS)
 				else
-					consecutive_429s = 0
-					next_delay = REFRESH_MS
+					cache.consecutive_429s = 0
 				end
 				schedule_next(next_delay)
 			end)
@@ -246,25 +240,23 @@ local function schedule_next(delay_ms)
 	)
 end
 
-local function ensure_timer()
-	if started then
-		return
-	end
-	started = true
+function M.profile_changed()
+	generation = generation + 1
 	schedule_next(0)
+	vim.cmd.redrawstatus()
 end
 
 --- Lualine component: returns the cached display string. Never blocks and
 --- never makes a network call -- safe to call on every redraw.
 function M.statusline()
-	ensure_timer()
-	return cache.text
+	return active_cache().text
 end
 
 --- Lualine `color` field: tints the component by whichever of the two
 --- windows is closer to its limit, reusing the built-in Diagnostic* colors.
 --- Falls back to a dim `Comment` tint for the "429"/pending placeholders.
 function M.color()
+	local cache = active_cache()
 	if not cache.text or cache.text == "" then
 		return {}
 	end
@@ -285,7 +277,12 @@ end
 --- as the background timer) and notifies with both windows and their reset
 --- countdowns.
 function M.show()
-	fetch(function()
+	local cache = active_cache()
+	local requested_generation = generation
+	fetch(cache, function()
+		if requested_generation ~= generation then
+			return
+		end
 		if not cache.five_hour or not cache.weekly then
 			vim.notify(
 				"Claude usage unavailable" .. (cache.last_error and (": " .. cache.last_error) or ""),
@@ -317,6 +314,6 @@ vim.api.nvim_create_user_command("ClaudeUsage", function()
 	M.show()
 end, { desc = "Show Claude Code 5-hour and weekly usage limits" })
 
-ensure_timer()
+schedule_next(0)
 
 return M
